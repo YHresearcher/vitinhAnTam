@@ -2841,7 +2841,7 @@ export function StoreProvider({
     const newKey: LicenseKeyItem = {
       ...item,
       id: `key-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      license_code: item.license_code.trim().toUpperCase(),
+      license_code: item.license_code.trim(),
       status: item.status || 'available',
       created_at: new Date().toISOString(),
     };
@@ -2867,7 +2867,7 @@ export function StoreProvider({
       id: `key-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
       category_id: categoryId,
       category_name: categoryName,
-      license_code: code.toUpperCase(),
+      license_code: code,
       status: 'available',
       import_price: importPrice || 0,
       unit_price: unitPrice ?? 350000,
@@ -3150,7 +3150,7 @@ export function StoreProvider({
     const req = keyReleaseRequests.find((r) => r.id === requestId);
     if (!req) return { success: false, message: 'Không tìm thấy yêu cầu cấp key!' };
 
-    const trimmedCode = newKeyCode.trim().toUpperCase();
+    const trimmedCode = newKeyCode.trim();
     if (!trimmedCode) return { success: false, message: 'Vui lòng nhập mã key mới!' };
 
     const newKey: LicenseKeyItem = {
