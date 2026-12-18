@@ -8,6 +8,11 @@ function isStaff(request: NextRequest): boolean {
   return requireStaff(request) !== null;
 }
 
+/** Chỉ admin mới được nhập/sửa/xóa kho key, sửa giá và duyệt cấp key. */
+function isAdmin(request: NextRequest): boolean {
+  return getSession(request)?.role === 'admin';
+}
+
 /** Nhân viên hiện trường (NVKD / thuê ngoài): được xin key, không được thấy mã key. */
 function isFieldStaffRole(role: string): boolean {
   return role === 'salesman' || role === 'outsourced';
@@ -111,8 +116,10 @@ export async function GET(request: NextRequest) {
 
 // POST /api/keys — Thêm key đơn lẻ, thêm batch, thêm category, tạo yêu cầu cấp key.
 // Hành động create_request mở cho mọi nhân viên đã đăng nhập (kể cả NVKD/thuê
-// ngoài); các hành động quản trị kho vẫn chỉ dành cho STAFF_ROLES. Người yêu cầu
-// luôn lấy từ session đã ký, không tin trường requester_* do client gửi.
+// ngoài); nhập key và tạo/sửa phân loại chỉ dành cho admin (khóa 2026-12-18:
+// trước đây mọi STAFF_ROLES gọi thẳng API đều nhập/sửa được kho và giá).
+// Người yêu cầu luôn lấy từ session đã ký, không tin trường requester_* do
+// client gửi.
 export async function POST(request: NextRequest) {
   const session = getSession(request);
   if (!session) {
@@ -140,7 +147,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, request: data });
     }
 
-    if (!isStaff(request)) {
+    if (!isAdmin(request)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
@@ -169,11 +176,19 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// PATCH /api/keys — Cập nhật key hoặc yêu cầu cấp key
+// PATCH /api/keys — Cập nhật key hoặc yêu cầu cấp key.
+// Phân quyền ghi (khóa 2026-12-18): sửa giá (đơn lẻ/hàng loạt), gán key,
+// duyệt/từ chối yêu cầu, khôi phục key lỗi — chỉ admin, khớp nút bấm trên
+// giao diện. Nhân viên/founder chỉ được báo kết quả kích hoạt (key hoạt
+// động / key lỗi) cho phiếu cấp key; ngoài STAFF_ROLES thì chỉ phiếu của
+// chính mình. Trước đây mọi STAFF_ROLES gọi thẳng API đều sửa được giá,
+// gán key và tự duyệt yêu cầu của mình.
 export async function PATCH(request: NextRequest) {
-  if (!isStaff(request)) {
+  const session = getSession(request);
+  if (!session) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
+  const admin = session.role === 'admin';
 
   const db = getServerSupabase();
   if (!db) {
@@ -186,6 +201,9 @@ export async function PATCH(request: NextRequest) {
 
     // Cập nhật giá hàng loạt cho mọi key đang SẴN SÀNG của một phân loại
     if (action === 'bulk_update_prices') {
+      if (!admin) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
       const categoryId = typeof body.category_id === 'string' ? body.category_id : '';
       const importPrice = Number(body.import_price);
       const unitPrice = Number(body.unit_price);
@@ -208,6 +226,9 @@ export async function PATCH(request: NextRequest) {
     // mode 'percent': tăng/giảm theo % trên giá hiện tại (trường null = giữ
     // nguyên), kết quả làm tròn đến hàng nghìn đồng.
     if (action === 'bulk_adjust_prices') {
+      if (!admin) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
       const categoryId =
         typeof body.category_id === 'string' && body.category_id ? body.category_id : null;
       const mode = body.mode === 'percent' ? 'percent' : 'set';
@@ -276,12 +297,75 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (action === 'update_key') {
+      if (!admin) {
+        // Không phải admin: chỉ báo kết quả kích hoạt — đổi trạng thái key
+        // sang used/faulty kèm ghi chú. Sửa giá/mã/khách gán key là của admin.
+        const fields = Object.keys(data);
+        const lifecycleOnly =
+          fields.every((f) => f === 'status' || f === 'notes') &&
+          (data.status === 'used' || data.status === 'faulty');
+        if (!lifecycleOnly) {
+          return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        }
+        if (!isStaff(request)) {
+          // Founder/NVKD/thuê ngoài: chỉ key thuộc phiếu của chính mình.
+          const { data: keyRow } = await db
+            .from('license_keys')
+            .select('request_id')
+            .eq('id', id)
+            .maybeSingle();
+          if (!keyRow?.request_id) {
+            return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+          }
+          const { data: reqRow } = await db
+            .from('key_release_requests')
+            .select('requester_id')
+            .eq('id', keyRow.request_id)
+            .maybeSingle();
+          if (!reqRow || reqRow.requester_id !== session.sub) {
+            return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+          }
+        }
+      }
       const { error } = await db.from('license_keys').update(data).eq('id', id);
       if (error) throw error;
       return NextResponse.json({ success: true });
     }
 
     if (action === 'update_request') {
+      if (!admin) {
+        // Không phải admin: chỉ báo key hoạt động / key lỗi. Duyệt, từ chối
+        // và gán key (released_key_id/code có giá trị) là của admin.
+        const allowedFields = [
+          'status',
+          'email_sent',
+          'email_sent_at',
+          'faulty_reason',
+          'faulty_history',
+          'admin_note',
+          'released_key_id',
+          'released_key_code',
+          'updated_at',
+        ];
+        const lifecycleOnly =
+          Object.keys(data).every((f) => allowedFields.includes(f)) &&
+          (data.status === 'active_confirmed' || data.status === 'auto_re_requested') &&
+          (data.released_key_id ?? null) === null &&
+          (data.released_key_code ?? null) === null;
+        if (!lifecycleOnly) {
+          return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        }
+        if (!isStaff(request)) {
+          const { data: reqRow } = await db
+            .from('key_release_requests')
+            .select('requester_id')
+            .eq('id', id)
+            .maybeSingle();
+          if (!reqRow || reqRow.requester_id !== session.sub) {
+            return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+          }
+        }
+      }
       const { error } = await db.from('key_release_requests').update(data).eq('id', id);
       if (error) throw error;
       return NextResponse.json({ success: true });
@@ -294,9 +378,9 @@ export async function PATCH(request: NextRequest) {
   }
 }
 
-// DELETE /api/keys — Xóa key hoặc phân loại
+// DELETE /api/keys — Xóa key hoặc phân loại (chỉ admin)
 export async function DELETE(request: NextRequest) {
-  if (!isStaff(request)) {
+  if (!isAdmin(request)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
