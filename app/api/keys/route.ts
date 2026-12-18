@@ -28,12 +28,34 @@ function redactKeyRow(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+/** Được thấy giá nhập (giá vốn) của key: admin, founder, quản lý bán hàng. */
+function canSeeKeyImportPrice(role: string): boolean {
+  return role === 'admin' || role === 'co_founder' || role === 'sales_manager';
+}
+
+function stripKeyImportPrice(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows.map((k) => {
+    const { import_price: _importPrice, ...rest } = k;
+    return rest;
+  });
+}
+
+function stripCategoryImportPrice(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows.map((c) => {
+    const { default_import_price: _defaultImportPrice, ...rest } = c;
+    return rest;
+  });
+}
+
 // GET /api/keys — Tải toàn bộ danh mục key, kho key, và yêu cầu cấp key từ Supabase.
-// Nhân viên hiện trường (NVKD/thuê ngoài) cũng được tải danh mục để tạo yêu cầu
-// cấp key, nhưng chỉ nhận key đã lược bỏ (không mã key/giá) và chỉ yêu cầu của
-// chính mình — sửa lỗi 2026-10-28: cổng này chặn NVKD nên ô chọn phân loại trống.
-// Đồng sáng lập (Vận hành) nhận toàn bộ yêu cầu + kho key nhưng BỊ LƯỢC GIÁ
-// NHẬP (giá vốn): giữ mã key + giá bán để bán hàng, không thấy import_price.
+// Phân quyền xem giá (chốt 2026-12-18): admin + đồng sáng lập (founder) +
+// quản lý bán hàng thấy cả giá nhập lẫn giá bán; nhân viên còn lại (kỹ thuật,
+// quản lý kỹ thuật) chỉ thấy giá bán — import_price và default_import_price
+// bị lược khỏi dữ liệu trả về, không chỉ ẩn trên giao diện.
+// Nhân viên hiện trường (NVKD/thuê ngoài) cũng được tải danh mục để tạo yêu
+// cầu cấp key, nhưng chỉ nhận key đã lược bỏ (không mã key/giá) và chỉ yêu
+// cầu của chính mình — sửa lỗi 2026-10-28: cổng này chặn NVKD nên ô chọn
+// phân loại trống.
 export async function GET(request: NextRequest) {
   const session = getSession(request);
   if (!session) {
@@ -58,29 +80,27 @@ export async function GET(request: NextRequest) {
       );
       return NextResponse.json({
         success: true,
-        categories: catsRes.data || [],
+        categories: stripCategoryImportPrice(catsRes.data || []),
         keys: (keysRes.data || []).map((k: Record<string, unknown>) => redactKeyRow(k)),
         requests: ownRequests,
       });
     }
 
-    // Đồng sáng lập (Vận hành): kho key đầy đủ nhưng lược bỏ giá nhập.
-    if (session.role === 'co_founder') {
+    // Admin + founder + quản lý bán hàng: thấy cả giá nhập và giá bán.
+    if (canSeeKeyImportPrice(session.role)) {
       return NextResponse.json({
         success: true,
         categories: catsRes.data || [],
-        keys: (keysRes.data || []).map((k: Record<string, unknown>) => {
-          const { import_price: _importPrice, ...rest } = k;
-          return rest;
-        }),
+        keys: keysRes.data || [],
         requests: reqsRes.data || [],
       });
     }
 
+    // Nhân viên còn lại (kỹ thuật, quản lý kỹ thuật): chỉ thấy giá bán.
     return NextResponse.json({
       success: true,
-      categories: catsRes.data || [],
-      keys: keysRes.data || [],
+      categories: stripCategoryImportPrice(catsRes.data || []),
+      keys: stripKeyImportPrice(keysRes.data || []),
       requests: reqsRes.data || [],
     });
   } catch (error: unknown) {

@@ -43,6 +43,14 @@ export default function QuanLyKeyPage() {
 
   const isAdmin = currentUser.role === 'admin';
 
+  // Phân quyền xem giá key (chốt 2026-12-18): admin + founder + quản lý bán
+  // hàng thấy cả giá nhập và giá bán (kèm tab kho key chi tiết); nhân viên
+  // còn lại chỉ thấy giá bán. API /api/keys lược giá nhập ở tầng dữ liệu.
+  const canSeeKeyImportPrice =
+    currentUser.role === 'admin' ||
+    currentUser.role === 'co_founder' ||
+    currentUser.role === 'sales_manager';
+
   // Active Tab
   const [activeTab, setActiveTab] = useState<'requests' | 'inventory' | 'reports'>('requests');
 
@@ -585,10 +593,10 @@ export default function QuanLyKeyPage() {
               : 'border-transparent text-[#6E5D53] hover:text-[#2B1810]'
           }`}
         >
-          {isAdmin ? `YÊU CẦU & LỊCH SỬ XUẤT KEY (${keyReleaseRequests.length})` : `YÊU CẦU CỦA TÔI (${keyReleaseRequests.length})`}
+          {canSeeKeyImportPrice ? `YÊU CẦU & LỊCH SỬ XUẤT KEY (${keyReleaseRequests.length})` : `YÊU CẦU CỦA TÔI (${keyReleaseRequests.length})`}
         </button>
 
-        {isAdmin && (
+        {canSeeKeyImportPrice && (
           <button
             type="button"
             onClick={() => setActiveTab('inventory')}
@@ -974,7 +982,7 @@ export default function QuanLyKeyPage() {
       {/* ========================================================================= */}
       {/* TAB 2: KHO KEY CHI TIẾT & PHÂN LOẠI (INVENTORY & CATEGORIES) */}
       {/* ========================================================================= */}
-      {activeTab === 'inventory' && (
+      {activeTab === 'inventory' && canSeeKeyImportPrice && (
         <div className="space-y-6">
           {/* Categories Management Panel */}
           <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#E8E2D9] shadow-xs space-y-4">
@@ -1031,6 +1039,15 @@ export default function QuanLyKeyPage() {
                       </h4>
                       <p className="text-[11px] text-[#6E5D53] mt-1 line-clamp-2">
                         {cat.description}
+                      </p>
+                      <p className="text-[11px] font-mono font-bold mt-1.5">
+                        <span className="text-rose-700">
+                          Nhập: {cat.default_import_price != null && cat.default_import_price > 0 ? `${cat.default_import_price.toLocaleString('vi-VN')} đ` : 'Liên hệ'}
+                        </span>
+                        <span className="text-[#6E5D53]"> · </span>
+                        <span className="text-emerald-700">
+                          Bán: {cat.default_unit_price != null && cat.default_unit_price > 0 ? `${cat.default_unit_price.toLocaleString('vi-VN')} đ` : 'Liên hệ'}
+                        </span>
                       </p>
                     </div>
 
@@ -1125,14 +1142,14 @@ export default function QuanLyKeyPage() {
                     <th className="py-3 px-4">TRẠNG THÁI</th>
                     <th className="py-3 px-4">KHÁCH HÀNG GẮN KEY</th>
                     <th className="py-3 px-4">NGÀY TẠO</th>
-                    {isAdmin && <th className="py-3 px-4 text-right">GIÁ NHẬP / BÁN</th>}
+                    {canSeeKeyImportPrice && <th className="py-3 px-4 text-right">GIÁ NHẬP / BÁN</th>}
                     {isAdmin && <th className="py-3 px-4 text-right">THAO TÁC</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E8E2D9]">
                   {filteredKeys.length === 0 ? (
                     <tr>
-                      <td colSpan={isAdmin ? 7 : 5} className="py-8 text-center text-[#6E5D53]">
+                      <td colSpan={5 + (canSeeKeyImportPrice ? 1 : 0) + (isAdmin ? 1 : 0)} className="py-8 text-center text-[#6E5D53]">
                         Không có mã key nào trong kho phù hợp.
                       </td>
                     </tr>
@@ -1189,7 +1206,7 @@ export default function QuanLyKeyPage() {
                         <td className="py-3 px-4 font-mono text-[#6E5D53]">
                           {new Date(k.created_at).toLocaleDateString('vi-VN')}
                         </td>
-                        {isAdmin && (
+                        {canSeeKeyImportPrice && (
                           <td className="py-3 px-4 text-right font-mono text-[11px]">
                             <div className="text-rose-700 font-bold">
                               {(k.import_price || 0) > 0 ? `${(k.import_price || 0).toLocaleString('vi-VN')} đ` : 'Liên hệ'}
@@ -1509,6 +1526,23 @@ export default function QuanLyKeyPage() {
                     );
                   })}
                 </select>
+                {keyCategories
+                  .filter((c) => c.id === reqCategoryId)
+                  .map((cat) => (
+                    <p key={cat.id} className="text-[11px] font-mono font-bold mt-1.5">
+                      {canSeeKeyImportPrice && (
+                        <>
+                          <span className="text-rose-700">
+                            Giá nhập: {cat.default_import_price != null && cat.default_import_price > 0 ? `${cat.default_import_price.toLocaleString('vi-VN')} đ` : 'Liên hệ'}
+                          </span>
+                          <span className="text-[#6E5D53]"> · </span>
+                        </>
+                      )}
+                      <span className="text-emerald-700">
+                        Giá bán: {cat.default_unit_price != null && cat.default_unit_price > 0 ? `${cat.default_unit_price.toLocaleString('vi-VN')} đ` : 'Liên hệ'}
+                      </span>
+                    </p>
+                  ))}
               </div>
 
               {licenseKeys.filter(
